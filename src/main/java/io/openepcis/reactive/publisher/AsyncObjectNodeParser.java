@@ -334,79 +334,102 @@ public class AsyncObjectNodeParser {
 
   /**
    * Handles tokens while reading document header.
+   *
+   * <p>Builds the root object one token at a time, so a chunk boundary anywhere inside it is safe.
+   * {@code header} stays the root object; nodeStack holds the open nested objects and arrays.
    */
   private void handleReadingHeader(JsonToken token) throws IOException {
     switch (token) {
       case FIELD_NAME:
         currentFieldName = parser.currentName();
 
-        if (EPCIS_BODY_IN_CAMEL_CASE.equals(currentFieldName)) {
-          state = State.IN_EPCIS_BODY;
-          epcisBodyDepth = 0;
-        } else if (QUERY_RESULTS_IN_CAMEL_CASE.equals(currentFieldName)
-            || RESULTS_BODY_IN_CAMEL_CASE.equals(currentFieldName)) {
-          // Skip query response wrappers
+        // epcisBody and the query wrappers only count as direct fields of the root object
+        if (nodeStack.isEmpty()
+            && (EPCIS_BODY_IN_CAMEL_CASE.equals(currentFieldName)
+                || QUERY_RESULTS_IN_CAMEL_CASE.equals(currentFieldName)
+                || RESULTS_BODY_IN_CAMEL_CASE.equals(currentFieldName))) {
           state = State.IN_EPCIS_BODY;
           epcisBodyDepth = 0;
         }
         break;
 
       case START_OBJECT:
-        // Nested object in header
-        ObjectNode nestedObj = NODE_FACTORY.objectNode();
-        header.set(currentFieldName, nestedObj);
-        nodeStack.push(header);
-        header = nestedObj;
+        openHeaderContainer(NODE_FACTORY.objectNode());
         break;
 
       case START_ARRAY:
-        // Array in header (like @context)
-        ArrayNode arr = NODE_FACTORY.arrayNode();
-        header.set(currentFieldName, arr);
-        nodeStack.push(header);
-        readArrayIntoParent(arr, 0);
+        openHeaderContainer(NODE_FACTORY.arrayNode());
+        break;
+
+      case END_ARRAY:
+        nodeStack.pop();
         break;
 
       case END_OBJECT:
         if (nodeStack.isEmpty()) {
-          // Document root closed - emit header if valid
-          // On retry pass, skip header (already emitted on first pass)
-          if (!headerEmitted && !retryPass && ObjectNodeUtil.isValidEPCISDocumentNode(header)) {
+          // Root object closed
+          if (EPCIS_EVENT_TYPES.contains(header.path(TYPE).asText())) {
+            // Bare event: the root object is the event itself
+            readyNodes.add(header);
+          } else if (!headerEmitted && !retryPass && ObjectNodeUtil.isValidEPCISDocumentNode(header)) {
+            // On retry pass, skip header (already emitted on first pass)
             emitHeader();
           }
           state = State.COMPLETE;
         } else {
-          // Pop back to parent object
-          header = (ObjectNode) nodeStack.pop();
+          nodeStack.pop();
         }
         break;
 
       case VALUE_STRING:
-        header.put(currentFieldName, parser.getText());
+        addToHeader(NODE_FACTORY.textNode(parser.getText()));
         break;
 
       case VALUE_NUMBER_INT:
-        header.put(currentFieldName, parser.getLongValue());
+        addToHeader(NODE_FACTORY.numberNode(parser.getLongValue()));
         break;
 
       case VALUE_NUMBER_FLOAT:
-        header.put(currentFieldName, parser.getDecimalValue());
+        addToHeader(NODE_FACTORY.numberNode(parser.getDecimalValue()));
         break;
 
       case VALUE_TRUE:
-        header.put(currentFieldName, true);
+        addToHeader(NODE_FACTORY.booleanNode(true));
         break;
 
       case VALUE_FALSE:
-        header.put(currentFieldName, false);
+        addToHeader(NODE_FACTORY.booleanNode(false));
         break;
 
       case VALUE_NULL:
-        header.putNull(currentFieldName);
+        addToHeader(NODE_FACTORY.nullNode());
         break;
 
       default:
         break;
+    }
+  }
+
+  /**
+   * Adds a new object or array to the header and makes it the current container.
+   */
+  private void openHeaderContainer(ContainerNode<?> container) throws IOException {
+    if (nodeStack.size() >= MAX_NESTING_DEPTH) {
+      throw new IOException("JSON nesting depth exceeds maximum of " + MAX_NESTING_DEPTH);
+    }
+    addToHeader(container);
+    nodeStack.push(container);
+  }
+
+  /**
+   * Adds a value to the innermost open object or array of the header.
+   */
+  private void addToHeader(JsonNode value) {
+    ContainerNode<?> parent = nodeStack.isEmpty() ? header : nodeStack.peek();
+    if (parent instanceof ObjectNode obj) {
+      obj.set(currentFieldName, value);
+    } else if (parent instanceof ArrayNode arr) {
+      arr.add(value);
     }
   }
 
@@ -627,151 +650,6 @@ public class AsyncObjectNodeParser {
         obj.set(currentFieldName, value);
       } else if (parent instanceof ArrayNode arr) {
         arr.add(value);
-      }
-    }
-  }
-
-  /**
-   * Reads an array into the specified parent and returns when complete.
-   * Used for header arrays like @context.
-   *
-   * @param arr the array node to populate
-   * @param currentDepth current nesting depth for overflow protection
-   * @throws IOException if parsing error or nesting depth exceeded
-   */
-  private void readArrayIntoParent(ArrayNode arr, int currentDepth) throws IOException {
-    if (currentDepth > MAX_NESTING_DEPTH) {
-      throw new IOException("JSON nesting depth exceeds maximum of " + MAX_NESTING_DEPTH);
-    }
-
-    int depth = 1;
-    JsonToken token;
-
-    while (depth > 0 && (token = parser.nextToken()) != JsonToken.NOT_AVAILABLE) {
-      switch (token) {
-        case START_ARRAY:
-          depth++;
-          ArrayNode nested = NODE_FACTORY.arrayNode();
-          arr.add(nested);
-          // Recurse with incremented depth
-          readArrayIntoParent(nested, currentDepth + 1);
-          depth--;
-          break;
-
-        case END_ARRAY:
-          depth--;
-          break;
-
-        case START_OBJECT:
-          ObjectNode obj = NODE_FACTORY.objectNode();
-          arr.add(obj);
-          readObjectIntoParent(obj, currentDepth + 1);
-          break;
-
-        case VALUE_STRING:
-          arr.add(parser.getText());
-          break;
-
-        case VALUE_NUMBER_INT:
-          arr.add(parser.getLongValue());
-          break;
-
-        case VALUE_NUMBER_FLOAT:
-          arr.add(parser.getDecimalValue());
-          break;
-
-        case VALUE_TRUE:
-          arr.add(true);
-          break;
-
-        case VALUE_FALSE:
-          arr.add(false);
-          break;
-
-        case VALUE_NULL:
-          arr.addNull();
-          break;
-
-        default:
-          break;
-      }
-    }
-
-    // Pop back to header with defensive type check
-    if (!nodeStack.isEmpty()) {
-      ContainerNode<?> popped = nodeStack.pop();
-      if (popped instanceof ObjectNode obj) {
-        header = obj;
-      }
-    }
-  }
-
-  /**
-   * Reads an object into the specified parent.
-   *
-   * @param obj the object node to populate
-   * @param currentDepth current nesting depth for overflow protection
-   * @throws IOException if parsing error or nesting depth exceeded
-   */
-  private void readObjectIntoParent(ObjectNode obj, int currentDepth) throws IOException {
-    if (currentDepth > MAX_NESTING_DEPTH) {
-      throw new IOException("JSON nesting depth exceeds maximum of " + MAX_NESTING_DEPTH);
-    }
-
-    int depth = 1;
-    JsonToken token;
-    String fieldName = null;
-
-    while (depth > 0 && (token = parser.nextToken()) != JsonToken.NOT_AVAILABLE) {
-      switch (token) {
-        case FIELD_NAME:
-          fieldName = parser.currentName();
-          break;
-
-        case START_OBJECT:
-          depth++;
-          ObjectNode nested = NODE_FACTORY.objectNode();
-          obj.set(fieldName, nested);
-          readObjectIntoParent(nested, currentDepth + 1);
-          depth--;
-          break;
-
-        case END_OBJECT:
-          depth--;
-          break;
-
-        case START_ARRAY:
-          ArrayNode arr = NODE_FACTORY.arrayNode();
-          obj.set(fieldName, arr);
-          readArrayIntoParent(arr, currentDepth + 1);
-          break;
-
-        case VALUE_STRING:
-          obj.put(fieldName, parser.getText());
-          break;
-
-        case VALUE_NUMBER_INT:
-          obj.put(fieldName, parser.getLongValue());
-          break;
-
-        case VALUE_NUMBER_FLOAT:
-          obj.put(fieldName, parser.getDecimalValue());
-          break;
-
-        case VALUE_TRUE:
-          obj.put(fieldName, true);
-          break;
-
-        case VALUE_FALSE:
-          obj.put(fieldName, false);
-          break;
-
-        case VALUE_NULL:
-          obj.putNull(fieldName);
-          break;
-
-        default:
-          break;
       }
     }
   }

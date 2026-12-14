@@ -1,0 +1,19 @@
+{
+    "type": "ObjectEvent",
+    "eventTime": "2026-01-01T10:00:00Z",
+    "eventTimeZoneOffset": "+01:00",
+    "epcList": [
+	"https://id.gs1.org/01/09520123456788/21/1"
+    ],
+    "action": "OBSERVE",
+    "bizStep": "shipping",
+    "readPoint": {
+	"id": "https://id.gs1.org/414/9520123456788"
+    },
+    "@context": [
+	"https://ref.gs1.org/standards/epcis/epcis-context.jsonld",
+	{
+	    "example": "https://ns.example.com/epcis/"
+	}
+    ]
+}
