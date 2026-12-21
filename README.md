@@ -227,7 +227,8 @@ ObjectNodePublisher.fromInputStream(
 );
 ```
 
-Without retry callable: early-eventList documents emit only the header, no events.
+Without retry callable, the events of such a document are kept in memory until the document ends,
+then emitted after the header. With a retry callable they stream one at a time.
 
 ## Architecture
 
