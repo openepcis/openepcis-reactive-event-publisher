@@ -185,7 +185,7 @@ public class ObjectNodePublisherTest {
   @Test
   public void testEarlyEventListDocumentWithoutRetry() throws IOException {
     // Document where eventList appears before @context
-    // Without retry source, early-eventList detection skips events on first pass
+    // Without retry source, the events are kept until @context is read
     byte[] json = readResource("/object-node-publisher/TwoEvents-earlyEventList.json");
 
     ObjectNodePublisher<ObjectNode> publisher = new ObjectNodePublisher<>(
@@ -195,11 +195,12 @@ public class ObjectNodePublisherTest {
     List<ObjectNode> nodes = Multi.createFrom().publisher(publisher)
         .subscribe().asStream().toList();
 
-    // Without retry, only header is emitted (events are skipped due to early-eventList)
-    assertEquals(1, nodes.size());
+    // Header first, then the two events
+    assertEquals(3, nodes.size());
 
     // Verify it's the header
     assertEquals(EPCIS.EPCIS_DOCUMENT, nodes.get(0).path(EPCIS.TYPE).asText());
+    assertTrue(nodes.get(0).has(EPCIS.CONTEXT));
   }
 
   @Test
@@ -793,8 +794,8 @@ public class ObjectNodePublisherTest {
   }
 
   @Test
-  public void testEarlyEventListWithoutRetryReturnsOnlyHeader() throws IOException {
-    // Explicitly test that without retry, only header is returned
+  public void testEarlyEventListWithoutRetryReturnsAllEvents() throws IOException {
+    // Explicitly test that without retry, the header and all events are returned
     byte[] json = readResource("/object-node-publisher/ThreeEvents-earlyEventList.json");
 
     // Use constructor without retry source
@@ -805,8 +806,8 @@ public class ObjectNodePublisherTest {
     List<ObjectNode> nodes = Multi.createFrom().publisher(publisher)
         .subscribe().asStream().toList();
 
-    // Should only get header (3 events skipped due to early-eventList without retry)
-    assertEquals(1, nodes.size());
+    // Header first, then the 3 events
+    assertEquals(4, nodes.size());
     assertEquals(EPCIS.EPCIS_DOCUMENT, nodes.get(0).path(EPCIS.TYPE).asText());
   }
 

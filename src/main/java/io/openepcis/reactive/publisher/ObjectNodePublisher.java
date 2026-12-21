@@ -62,7 +62,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * array appearing before the {@code @context} field. When this occurs, the parser cannot properly
  * process events on the first pass because the context is needed first. To handle this:
  * <ul>
- *   <li>Without retry: Only the header is emitted, events are skipped</li>
+ *   <li>Without retry: Events are kept in memory until the document ends, then emitted
+ *       after the header</li>
  *   <li>With retry: Provide a {@code retrySource} or {@code retryInputStream} callable that
  *       returns a fresh source. The parser will automatically retry and emit all events.</li>
  * </ul>
@@ -581,6 +582,8 @@ public class ObjectNodePublisher<T extends ObjectNode> implements Publisher<T> {
       if (!parserInitialized) {
         try {
           parser = new AsyncObjectNodeParser();
+          // No second pass possible, so keep early events instead of skipping them
+          parser.setHoldEarlyEvents(retrySource == null);
           parserInitialized = true;
           subscribeToSource(source);
         } catch (IOException e) {

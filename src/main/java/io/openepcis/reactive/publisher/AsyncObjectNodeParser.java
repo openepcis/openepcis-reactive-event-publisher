@@ -25,9 +25,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.*;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.util.ArrayDeque;
-import java.util.Deque;
-import java.util.Queue;
+import java.util.*;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
@@ -49,7 +47,8 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * <ul>
  *   <li><strong>Detection:</strong> When entering eventList, if @context hasn't been seen yet,
  *       {@link #isEarlyEventListDetected()} returns true</li>
- *   <li><strong>First pass behavior:</strong> Events are skipped, only header is emitted</li>
+ *   <li><strong>First pass behavior:</strong> Events are skipped, only header is emitted.
+ *       With {@link #setHoldEarlyEvents(boolean)} they are kept and emitted after the header.</li>
  *   <li><strong>Retry pass:</strong> Use {@link #setRetryPass()} before parsing to process events
  *       (header will be skipped since it was emitted on first pass)</li>
  * </ul>
@@ -133,6 +132,10 @@ public class AsyncObjectNodeParser {
   private boolean headerEmitted = false;
   private boolean earlyEventListDetected = false;
   private boolean retryPass = false;
+  private boolean holdEarlyEvents = false;
+
+  // Early-eventList events kept until @context is read (holdEarlyEvents only)
+  private final List<ObjectNode> earlyEvents = new ArrayList<>();
 
   // Tree building state
   private final Deque<ContainerNode<?>> nodeStack = new ArrayDeque<>();
@@ -285,6 +288,14 @@ public class AsyncObjectNodeParser {
   }
 
   /**
+   * For sources that cannot be read twice: keep early-eventList events and emit them after the
+   * header, instead of skipping them for a retry pass. Holds those events in memory.
+   */
+  public void setHoldEarlyEvents(boolean holdEarlyEvents) {
+    this.holdEarlyEvents = holdEarlyEvents;
+  }
+
+  /**
    * Processes available tokens from the parser.
    */
   private FeedResult processTokens() throws IOException {
@@ -375,6 +386,9 @@ public class AsyncObjectNodeParser {
             // On retry pass, skip header (already emitted on first pass)
             emitHeader();
           }
+          // Kept early events go out after the header
+          readyNodes.addAll(earlyEvents);
+          earlyEvents.clear();
           state = State.COMPLETE;
         } else {
           nodeStack.pop();
@@ -501,7 +515,7 @@ public class AsyncObjectNodeParser {
   private void handleInEventList(JsonToken token) throws IOException {
     switch (token) {
       case START_OBJECT:
-        if (earlyEventListDetected) {
+        if (earlyEventListDetected && !holdEarlyEvents) {
           // Skip events on first pass when early-eventList detected; retry will handle them
           skipCurrentStructure();
         } else {
@@ -584,7 +598,10 @@ public class AsyncObjectNodeParser {
         eventDepth--;
         if (eventDepth == 0) {
           // Event complete
-          if (currentEvent.has(TYPE)) {
+          if (currentEvent.has(TYPE) && earlyEventListDetected) {
+            // @context not read yet: keep the event until the root object closes
+            earlyEvents.add(currentEvent);
+          } else if (currentEvent.has(TYPE)) {
             // Emit header first if not done (skip on retry - already emitted on first pass)
             if (!headerEmitted && !retryPass && ObjectNodeUtil.isValidEPCISDocumentNode(header)) {
               emitHeader();
@@ -705,6 +722,7 @@ public class AsyncObjectNodeParser {
     currentEvent = null;
     currentFieldName = null;
     readyNodes.clear();
+    earlyEvents.clear();
     queryResults = null;
     queryResultsDepth = 0;
   }
