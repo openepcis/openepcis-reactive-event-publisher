@@ -461,8 +461,8 @@ public class AsyncObjectNodeParser {
 
       case START_ARRAY:
         if (EVENT_LIST_IN_CAMEL_CASE.equals(currentFieldName)) {
-          // Detect early-eventList: eventList appears before @context (only on first pass)
-          if (!retryPass && !header.has(CONTEXT)) {
+          // Detect early-eventList: a header field is still missing (only on first pass)
+          if (!retryPass && !ObjectNodeUtil.isValidEPCISDocumentNode(header)) {
             earlyEventListDetected = true;
           }
           state = State.IN_EVENT_LIST;

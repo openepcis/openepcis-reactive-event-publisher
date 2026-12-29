@@ -24,14 +24,19 @@ import io.smallrye.mutiny.Multi;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * Tests for documents with @context after eventList, read from a source that cannot be read twice.
+ * Tests for documents with a header field after eventList, read from a source that cannot be read twice.
  */
 class ObjectNodePublisherContextAtEndTest {
 
@@ -71,5 +76,31 @@ class ObjectNodePublisherContextAtEndTest {
     assertEquals(EPCIS.EPCIS_DOCUMENT, withoutRetry.getFirst().path(EPCIS.TYPE).asText());
     assertTrue(withoutRetry.getFirst().has(EPCIS.CONTEXT), "header carries @context");
     assertEquals(withRetry.toString(), withoutRetry.toString());
+  }
+
+  @ParameterizedTest(name = "{0} at the end")
+  @ValueSource(strings = {"@context", "type", "schemaVersion", "creationDate"})
+  void headerFieldAfterEventListKeepsTheHeaderFirst(String lastField) throws IOException {
+    Map<String, String> fields = new LinkedHashMap<>();
+    fields.put("@context", "[{\"ex\": \"https://example.com/\"}]");
+    fields.put("type", "\"EPCISDocument\"");
+    fields.put("schemaVersion", "\"2.0\"");
+    fields.put("creationDate", "\"2025-01-01T10:00:00Z\"");
+    fields.put("epcisBody", "{\"eventList\": [{\"type\": \"ObjectEvent\", \"ex:a\": \"1\"}, {\"type\": \"ObjectEvent\"}]}");
+    fields.put(lastField, fields.remove(lastField));
+    byte[] json = fields.entrySet().stream()
+        .map(field -> "\"" + field.getKey() + "\": " + field.getValue())
+        .collect(Collectors.joining(", ", "{", "}"))
+        .getBytes(StandardCharsets.UTF_8);
+
+    List<ObjectNode> nodes =
+        collect(ObjectNodePublisher.fromInputStream(new ByteArrayInputStream(json)));
+    List<ObjectNode> withRetry = collect(ObjectNodePublisher.fromInputStream(
+        new ByteArrayInputStream(json), () -> new ByteArrayInputStream(json)));
+
+    assertEquals(3, nodes.size());
+    assertEquals(EPCIS.EPCIS_DOCUMENT, nodes.getFirst().path(EPCIS.TYPE).asText());
+    assertEquals("1", nodes.get(1).path("ex:a").asText());
+    assertEquals(withRetry.toString(), nodes.toString());
   }
 }
